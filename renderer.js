@@ -71,6 +71,8 @@ const els = {
     valPulse:         $('val-pulse'),
     valBreath:        $('val-breath'),
     valBlinkCount:    $('val-blink-count'),
+    valEyeState:      $('val-eye-state'),
+    valBreathPhase:   $('val-breath-phase'),
     blinkLamp:        $('blink-lamp'),
     waveformCanvas:   $('waveform-canvas'),
     consentModal:     $('consent-modal'),
@@ -92,6 +94,10 @@ let packetsReceived = 0;
 let prevBlinkDetected = false;
 let blinkFlashTimer = null;
 let lastUsedApiKey = '';
+let retryCount = 0;
+let breathSmoothed = null;
+let breathPhase = 'idle'; // 'inhale' | 'exhale' | 'idle'
+let lastBreathCueMs = 0;
 
 // Rolling waveform buffers for the live mini HUD chart
 const MAX_WAVE_POINTS = 140;
@@ -204,7 +210,8 @@ function lastMeasurementValue(arr) {
 function handleDecodedMetrics(metrics) {
     packetsReceived += 1;
 
-    // 1. Eye Blink detection (handles both dense true/false streams and sparse true-only events)
+    // 1. Eye Blink & Face Landmark check (handles both dense true/false and sparse true-only streams)
+    const hasLandmarks = !!(metrics.face?.landmarks && metrics.face.landmarks.length > 0);
     const blinkEvents = metrics.face?.blinking;
     let sawTrueInPacket = false;
     if (blinkEvents && blinkEvents.length > 0) {
@@ -215,6 +222,8 @@ function handleDecodedMetrics(metrics) {
             if (detected && !prevBlinkDetected && !triggeredInSlice) {
                 triggeredInSlice = true;
                 logDiag(`BLINK TRUE at pkt#${packetsReceived}!`);
+                els.valEyeState.textContent = 'BLINK!';
+                els.valEyeState.style.color = '#ff4ea2';
                 flashBlinkIndicator();
                 game.triggerJump('blink');
             }
@@ -223,9 +232,13 @@ function handleDecodedMetrics(metrics) {
     }
     if (!sawTrueInPacket) {
         prevBlinkDetected = false;
+        if (hasLandmarks || (blinkEvents && blinkEvents.length > 0)) {
+            els.valEyeState.textContent = 'Eyes Open ✓';
+            els.valEyeState.style.color = '#00f5d4';
+        }
     }
 
-    // 2. Breathing rate & trace
+    // 2. Breathing rate, trace & Inhale/Exhale audio cue
     const br = lastMeasurementValue(metrics.breathing?.rate);
     if (br !== null) {
         els.valBreath.textContent = br.toFixed(0);
@@ -239,6 +252,30 @@ function handleDecodedMetrics(metrics) {
         for (const m of breathTraceArr) {
             pushWavePoint(breathWaveBuf, m.value);
             latestBreathTrace = m.value;
+        }
+    }
+    if (typeof latestBreathTrace === 'number' && Number.isFinite(latestBreathTrace)) {
+        if (breathSmoothed === null) {
+            breathSmoothed = latestBreathTrace;
+        } else {
+            const prevSmooth = breathSmoothed;
+            breathSmoothed = prevSmooth * 0.72 + latestBreathTrace * 0.28;
+            const slope = breathSmoothed - prevSmooth;
+            const nowMs = performance.now();
+            // Distinct soft audio cue when transitioning between Inhale and Exhale (min 900ms apart)
+            if (slope > 0.008 && breathPhase !== 'inhale' && nowMs - lastBreathCueMs > 900) {
+                breathPhase = 'inhale';
+                lastBreathCueMs = nowMs;
+                els.valBreathPhase.textContent = 'INHALE ▲';
+                els.valBreathPhase.style.color = '#00f5d4';
+                game.audio.playBreathCue('inhale');
+            } else if (slope < -0.008 && breathPhase !== 'exhale' && nowMs - lastBreathCueMs > 900) {
+                breathPhase = 'exhale';
+                lastBreathCueMs = nowMs;
+                els.valBreathPhase.textContent = 'EXHALE ▼';
+                els.valBreathPhase.style.color = '#a78bfa';
+                game.audio.playBreathCue('exhale');
+            }
         }
     }
 
@@ -331,17 +368,24 @@ async function startLiveSession(apiKey, includeCardio) {
     els.valBreath.textContent = '—';
     els.packetsCounter.textContent = '0 pkts';
 
-    // Lean metric set: only request the exact signals we use (avoids heavy extra models/auth failures)
+    // Include FACE_LANDMARKS (11) alongside BLINKING (12) so eye blink detection has its landmark feed
     const requested = [
         MetricType.CHEST_BREATHING,
         MetricType.ABDOMEN_BREATHING,
         MetricType.BREATHING_RATE,
+        MetricType.FACE_LANDMARKS,
         MetricType.BLINKING,
     ];
     if (includeCardio) {
         requested.push(MetricType.PULSE_RATE);
     }
-    logDiag(`startLiveSession includeCardio=${includeCardio} metrics=[${requested.join(',')}]`);
+    breathSmoothed = null;
+    breathPhase = 'idle';
+    els.valEyeState.textContent = 'Calibrating...';
+    els.valEyeState.style.color = '#fbbf24';
+    els.valBreathPhase.textContent = 'Calibrating...';
+    els.valBreathPhase.style.color = '#94a3b8';
+    logDiag(`startLiveSession includeCardio=${includeCardio} retry=${retryCount} metrics=[${requested.join(',')}]`);
 
     sdk = new SmartSpectraSDK({
         apiKey,
@@ -411,6 +455,18 @@ async function startLiveSession(apiKey, includeCardio) {
             els.chkCardio.checked = false;
             setStatusPill('Retrying (Breath+Blink)...', 'preview');
             startLiveSession(apiKey, false);
+            return;
+        }
+        // Auto-recover transient retryable SDK errors (e.g. code=8 ProcessingFailed) up to 2 times
+        if (retryable && retryCount < 2 && mode === 'live') {
+            retryCount += 1;
+            setStatusPill(`Reconnecting (${retryCount}/2)...`, 'preview');
+            logDiag(`auto-retrying after retryable error code=${code} attempt=${retryCount}`);
+            setTimeout(() => {
+                if (mode === 'live' && lastUsedApiKey) {
+                    startLiveSession(lastUsedApiKey, includeCardio);
+                }
+            }, 1500);
             return;
         }
         showError(
@@ -490,6 +546,8 @@ els.chkConsent.addEventListener('change', syncStartButton);
 els.btnStartLive.addEventListener('click', () => {
     const apiKey = els.inputApiKey.value.trim();
     if (!apiKey || !els.chkConsent.checked) return;
+    retryCount = 0;
+    game.audio.ensureContext();
     startLiveSession(apiKey, els.chkCardio.checked);
 });
 

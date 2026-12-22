@@ -50,13 +50,25 @@ class BioAudio {
     }
 
     playJump(isBlink) {
-        this.playTone({
-            freq: isBlink ? 320 : 280,
-            endFreq: isBlink ? 740 : 620,
-            duration: 0.16,
-            type: 'triangle',
-            gain: 0.14,
-        });
+        if (isBlink) {
+            // Crisp, unmistakable two-note blink chime
+            this.playTone({ freq: 880, endFreq: 1320, duration: 0.14, type: 'sine', gain: 0.18 });
+            setTimeout(() => {
+                this.playTone({ freq: 1175, endFreq: 1568, duration: 0.11, type: 'triangle', gain: 0.12 });
+            }, 45);
+        } else {
+            this.playTone({ freq: 280, endFreq: 620, duration: 0.16, type: 'triangle', gain: 0.14 });
+        }
+    }
+
+    playBreathCue(phase) {
+        if (phase === 'inhale') {
+            // Warm rising breath-in tone (easy to distinguish from blink)
+            this.playTone({ freq: 240, endFreq: 370, duration: 0.28, type: 'sine', gain: 0.11 });
+        } else {
+            // Calm falling breath-out tone
+            this.playTone({ freq: 340, endFreq: 210, duration: 0.30, type: 'sine', gain: 0.10 });
+        }
     }
 
     playOrb(combo) {
