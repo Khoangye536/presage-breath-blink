@@ -1,0 +1,489 @@
+'use strict';
+
+const {
+    SmartSpectraSDK,
+    ProcessingStatus,
+    ValidationCode,
+    SmartSpectraErrorCode,
+    breathingMetrics,
+    cardioMetrics,
+    faceMetrics,
+} = require('@smartspectra/node-sdk/renderer');
+
+const { decodeMetrics } = require('@smartspectra/node-sdk/messages');
+const { BioRunnerGame } = require('./game');
+
+// Look-up tables for human-readable status / validation hints
+const STATUS_NAMES = Object.fromEntries(
+    Object.entries(ProcessingStatus).map(([k, v]) => [v, k.replace(/^k/, '')])
+);
+const VALIDATION_NAMES = Object.fromEntries(
+    Object.entries(ValidationCode).map(([k, v]) => [v, k.replace(/^k/, '')])
+);
+
+const $ = (id) => document.getElementById(id);
+const els = {
+    sdkStatusPill:    $('sdk-status-pill'),
+    btnBlur:          $('btn-blur'),
+    btnMute:          $('btn-mute'),
+    btnSetup:         $('btn-setup'),
+    btnRevoke:        $('btn-revoke'),
+    previewBanner:    $('preview-banner'),
+    btnSwitchLive:    $('btn-switch-live'),
+    errorBanner:      $('error-banner'),
+    errorCode:        $('error-code'),
+    errorMessage:     $('error-message'),
+    btnRetryNoCardio: $('btn-retry-no-cardio'),
+    btnDismissError:  $('btn-dismiss-error'),
+    gameCanvas:       $('game-canvas'),
+    hudScore:         $('hud-score'),
+    hudCombo:         $('hud-combo'),
+    hudBest:          $('hud-best'),
+    hudShieldPct:     $('hud-shield-pct'),
+    hudShieldFill:    $('hud-shield-fill'),
+    blinkBadge:       $('blink-badge'),
+    controlHint:      $('control-hint'),
+    btnPlay:          $('btn-play'),
+    previewVideo:     $('preview-video'),
+    camStateLabel:    $('cam-state-label'),
+    validationHint:   $('validation-hint'),
+    packetsCounter:   $('packets-counter'),
+    valPulse:         $('val-pulse'),
+    valBreath:        $('val-breath'),
+    valBlinkCount:    $('val-blink-count'),
+    blinkLamp:        $('blink-lamp'),
+    waveformCanvas:   $('waveform-canvas'),
+    consentModal:     $('consent-modal'),
+    inputApiKey:      $('input-api-key'),
+    envKeyBadge:      $('env-key-badge'),
+    chkCardio:        $('chk-cardio'),
+    chkConsent:       $('chk-consent'),
+    btnPreviewMode:   $('btn-preview-mode'),
+    btnStartLive:     $('btn-start-live'),
+};
+
+// Runtime state (API key kept strictly in memory)
+let sdk = null;
+let activeStream = null;
+let mode = 'idle'; // 'idle' | 'live' | 'preview'
+let isBlurred = false;
+let isMuted = false;
+let packetsReceived = 0;
+let prevBlinkDetected = false;
+let blinkFlashTimer = null;
+let lastUsedApiKey = '';
+
+// Rolling waveform buffers for the live mini HUD chart
+const MAX_WAVE_POINTS = 140;
+const breathWaveBuf = [];
+const pulseWaveBuf = [];
+
+// Initialize 60 FPS Synthwave Bio-Runner Game
+const game = new BioRunnerGame(els.gameCanvas, {
+    onStats: ({ score, highScore, combo, shieldCharge, shieldActive, blinksUsed }) => {
+        els.hudScore.textContent = String(score);
+        els.hudCombo.textContent = `x${combo}`;
+        els.hudBest.textContent = String(highScore);
+        els.hudShieldPct.textContent = shieldActive ? 'ACTIVE' : `${shieldCharge}%`;
+        els.hudShieldFill.style.width = `${shieldCharge}%`;
+        els.valBlinkCount.textContent = String(blinksUsed);
+    },
+});
+
+function setStatusPill(text, variant = '') {
+    els.sdkStatusPill.textContent = text;
+    els.sdkStatusPill.className = `status-pill ${variant}`.trim();
+}
+
+function showError(code, message, offerNoCardio = false) {
+    els.errorBanner.hidden = false;
+    els.errorCode.textContent = String(code);
+    els.errorMessage.textContent = message;
+    els.btnRetryNoCardio.hidden = !offerNoCardio;
+}
+
+function hideError() {
+    els.errorBanner.hidden = true;
+    els.btnRetryNoCardio.hidden = true;
+}
+
+function flashBlinkIndicator() {
+    els.blinkLamp.classList.add('lit');
+    els.blinkBadge.classList.add('active');
+    if (blinkFlashTimer) clearTimeout(blinkFlashTimer);
+    blinkFlashTimer = setTimeout(() => {
+        els.blinkLamp.classList.remove('lit');
+        els.blinkBadge.classList.remove('active');
+    }, 340);
+}
+
+function pushWavePoint(buf, val) {
+    if (typeof val !== 'number' || !Number.isFinite(val)) return;
+    buf.push(val);
+    if (buf.length > MAX_WAVE_POINTS) buf.shift();
+}
+
+function drawMiniWaveform() {
+    const canvas = els.waveformCanvas;
+    const ctx = canvas.getContext('2d');
+    const w = canvas.width;
+    const h = canvas.height;
+
+    ctx.clearRect(0, 0, w, h);
+
+    // Subtle center baseline
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.16)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(0, h / 2);
+    ctx.lineTo(w, h / 2);
+    ctx.stroke();
+
+    const drawSeries = (series, color) => {
+        if (series.length < 2) return;
+        let min = Infinity;
+        let max = -Infinity;
+        for (const v of series) {
+            if (v < min) min = v;
+            if (v > max) max = v;
+        }
+        const span = Math.max(0.0001, max - min);
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 1.8;
+        ctx.beginPath();
+        for (let i = 0; i < series.length; i++) {
+            const x = (i / (MAX_WAVE_POINTS - 1)) * w;
+            const norm = (series[i] - min) / span;
+            const y = h - 8 - norm * (h - 16);
+            if (i === 0) ctx.moveTo(x, y);
+            else ctx.lineTo(x, y);
+        }
+        ctx.stroke();
+    };
+
+    drawSeries(breathWaveBuf, '#00f5d4');
+    drawSeries(pulseWaveBuf, '#ff4ea2');
+}
+
+function lastMeasurementValue(arr) {
+    if (!arr || arr.length === 0) return null;
+    const item = arr[arr.length - 1];
+    return typeof item.value === 'number' ? item.value : null;
+}
+
+/**
+ * Process decoded presage.smartspectra.Metrics protobuf payload.
+ * Exact verified fields from @smartspectra/node-sdk/messages:
+ *   - metrics.face.blinking[]           -> IDetectionStatus { detected, stable, timestamp }
+ *   - metrics.breathing.rate[]          -> IMeasurementWithConfidence { value, stable, confidence, timestamp }
+ *   - metrics.breathing.upperTrace[]    -> IMeasurement { value, stable, timestamp }
+ *   - metrics.breathing.lowerTrace[]    -> IMeasurement { value, stable, timestamp }
+ *   - metrics.cardio.pulseRate[]        -> IMeasurementWithConfidence { value, stable, confidence, timestamp }
+ *   - metrics.cardio.arterialPressureTrace[] -> IMeasurementWithConfidence { value, stable, confidence, timestamp }
+ */
+function handleDecodedMetrics(metrics) {
+    packetsReceived += 1;
+    els.packetsCounter.textContent = `${packetsReceived} pkts`;
+
+    // 1. Eye Blink detection (rising-edge on metrics.face.blinking[].detected)
+    const blinkEvents = metrics.face?.blinking;
+    if (blinkEvents && blinkEvents.length > 0) {
+        let triggeredInSlice = false;
+        for (const ev of blinkEvents) {
+            const detected = !!ev.detected;
+            if (detected && !prevBlinkDetected && !triggeredInSlice) {
+                triggeredInSlice = true;
+                flashBlinkIndicator();
+                game.triggerJump('blink');
+            }
+            prevBlinkDetected = detected;
+        }
+    }
+
+    // 2. Breathing rate & trace
+    const br = lastMeasurementValue(metrics.breathing?.rate);
+    if (br !== null) {
+        els.valBreath.textContent = br.toFixed(0);
+    }
+
+    const breathTraceArr = (metrics.breathing?.upperTrace && metrics.breathing.upperTrace.length > 0)
+        ? metrics.breathing.upperTrace
+        : metrics.breathing?.lowerTrace;
+    let latestBreathTrace = null;
+    if (breathTraceArr && breathTraceArr.length > 0) {
+        for (const m of breathTraceArr) {
+            pushWavePoint(breathWaveBuf, m.value);
+            latestBreathTrace = m.value;
+        }
+    }
+
+    // 3. Cardio pulse rate & arterial pressure trace
+    const pr = lastMeasurementValue(metrics.cardio?.pulseRate);
+    if (pr !== null) {
+        els.valPulse.textContent = pr.toFixed(0);
+    }
+
+    const pulseTraceArr = metrics.cardio?.arterialPressureTrace;
+    if (pulseTraceArr && pulseTraceArr.length > 0) {
+        for (const m of pulseTraceArr) {
+            pushWavePoint(pulseWaveBuf, m.value);
+        }
+    }
+
+    // Push live vitals into the 60 FPS game world
+    game.updateVitals({
+        pulseBpm: pr,
+        breathingRate: br,
+        breathingTraceValue: latestBreathTrace,
+    });
+
+    drawMiniWaveform();
+}
+
+/**
+ * Immediately halt all MediaStream tracks and destroy SmartSpectra SDK session.
+ * Wired to the always-visible "Stop Camera / Revoke" button.
+ */
+async function stopCameraAndRevoke({ reopenModal = false, reason = 'Camera stopped & consent revoked' } = {}) {
+    mode = 'idle';
+    prevBlinkDetected = false;
+
+    // 1. Immediately stop any browser MediaStream tracks so the webcam LED turns off immediately
+    if (activeStream) {
+        try {
+            for (const track of activeStream.getTracks()) {
+                track.stop();
+            }
+        } catch { /* ignore */ }
+        activeStream = null;
+    }
+    if (els.previewVideo.srcObject) {
+        try {
+            for (const track of els.previewVideo.srcObject.getTracks()) {
+                track.stop();
+            }
+        } catch { /* ignore */ }
+        els.previewVideo.srcObject = null;
+    }
+
+    // 2. Stop & destroy SmartSpectra SDK session
+    if (sdk) {
+        const instance = sdk;
+        sdk = null;
+        try { await instance.stop(); } catch { /* ignore */ }
+        try { instance.destroy(); } catch { /* ignore */ }
+    }
+
+    els.camStateLabel.textContent = 'Stopped';
+    els.validationHint.textContent = reason;
+    els.validationHint.className = 'webcam-overlay-hint';
+    els.previewBanner.hidden = true;
+    els.controlHint.textContent = `${reason}. Click Setup / Key to start a new session.`;
+    setStatusPill('Camera Stopped', '');
+
+    if (reopenModal) {
+        els.consentModal.hidden = false;
+    }
+}
+
+async function startLiveSession(apiKey, includeCardio) {
+    await stopCameraAndRevoke({ reopenModal: false, reason: 'Initializing SmartSpectra...' });
+    hideError();
+
+    lastUsedApiKey = apiKey;
+    packetsReceived = 0;
+    breathWaveBuf.length = 0;
+    pulseWaveBuf.length = 0;
+    drawMiniWaveform();
+    els.valPulse.textContent = '—';
+    els.valBreath.textContent = '—';
+    els.packetsCounter.textContent = '0 pkts';
+
+    const requested = [...breathingMetrics, ...faceMetrics];
+    if (includeCardio) {
+        requested.push(...cardioMetrics);
+    }
+
+    sdk = new SmartSpectraSDK({
+        apiKey,
+        requestedMetrics: requested,
+        enableAccumulatedOutput: false,
+    });
+
+    sdk.on('processingStatus', (status) => {
+        const label = STATUS_NAMES[status] || `Status(${status})`;
+        if (status === ProcessingStatus.kRunning) {
+            setStatusPill('Live Bio-Control', 'live');
+            els.camStateLabel.textContent = 'Live';
+            els.controlHint.textContent = 'LIVE: Blink to Jump • Breathe deeply to charge Aura Shield • Pulse drives the world';
+        } else if (status === ProcessingStatus.kStarting) {
+            setStatusPill('Starting SDK...', 'preview');
+            els.camStateLabel.textContent = 'Starting';
+        } else if (status === ProcessingStatus.kError) {
+            setStatusPill('SDK Error', 'error');
+            els.camStateLabel.textContent = 'Error';
+        } else {
+            setStatusPill(label, '');
+        }
+    });
+
+    sdk.on('validationStatus', (code, _ts, hint) => {
+        const name = VALIDATION_NAMES[code] || `Code(${code})`;
+        els.validationHint.textContent = `${name}${hint ? ' — ' + hint : ''}`;
+        els.validationHint.className = 'webcam-overlay-hint ' + (
+            code === ValidationCode.kOk ? 'ok' :
+            code === ValidationCode.kCameraTuning ? 'warn' :
+            'err'
+        );
+    });
+
+    sdk.on('metrics', (buf) => {
+        try {
+            const decoded = decodeMetrics(buf);
+            handleDecodedMetrics(decoded);
+        } catch (err) {
+            console.error('[breath-blink] decodeMetrics failed:', err);
+        }
+    });
+
+    sdk.on('error', (code, message, retryable) => {
+        const isCardioAuthIssue =
+            includeCardio &&
+            (code === SmartSpectraErrorCode.kMetricNotAuthorized ||
+             /cardio|device keys|not authorized/i.test(String(message)));
+        showError(
+            code,
+            retryable ? `${message} (retryable)` : message,
+            isCardioAuthIssue
+        );
+        setStatusPill('SDK Error', 'error');
+    });
+
+    sdk.on('streamAvailable', (stream) => {
+        activeStream = stream;
+        els.previewVideo.srcObject = stream;
+        els.previewVideo.play().catch(() => {});
+    });
+
+    mode = 'live';
+    els.consentModal.hidden = true;
+    els.previewBanner.hidden = true;
+    setStatusPill('Connecting...', 'preview');
+    els.controlHint.textContent = 'Acquiring camera & starting SmartSpectra SDK...';
+
+    try {
+        await sdk.start();
+        game.startRun();
+    } catch (err) {
+        const msg = err && err.message ? err.message : String(err);
+        const isCardioAuthIssue = includeCardio && /cardio|device keys|not authorized|configuration/i.test(msg);
+        showError(err.code || 'START_FAILED', msg, isCardioAuthIssue);
+        setStatusPill('Start Failed', 'error');
+    }
+}
+
+async function enterPreviewMode() {
+    await stopCameraAndRevoke({ reopenModal: false, reason: 'Keyboard Preview Mode (Camera Off)' });
+    hideError();
+    mode = 'preview';
+    els.consentModal.hidden = true;
+    els.previewBanner.hidden = false;
+    setStatusPill('Preview (Keyboard)', 'preview');
+    els.camStateLabel.textContent = 'Off (Preview)';
+    els.controlHint.textContent = 'PREVIEW MODE: Press SPACE to Jump • Press B to charge/activate Breath Aura Shield';
+    game.startRun();
+}
+
+// Modal validation
+function syncStartButton() {
+    const hasKey = els.inputApiKey.value.trim().length > 0;
+    const consented = els.chkConsent.checked;
+    els.btnStartLive.disabled = !(hasKey && consented);
+}
+
+els.inputApiKey.addEventListener('input', syncStartButton);
+els.chkConsent.addEventListener('change', syncStartButton);
+
+els.btnStartLive.addEventListener('click', () => {
+    const apiKey = els.inputApiKey.value.trim();
+    if (!apiKey || !els.chkConsent.checked) return;
+    startLiveSession(apiKey, els.chkCardio.checked);
+});
+
+els.btnPreviewMode.addEventListener('click', enterPreviewMode);
+
+els.btnSwitchLive.addEventListener('click', () => {
+    els.consentModal.hidden = false;
+});
+
+els.btnSetup.addEventListener('click', () => {
+    els.consentModal.hidden = false;
+});
+
+els.btnRevoke.addEventListener('click', () => {
+    stopCameraAndRevoke({ reopenModal: false, reason: 'Camera stopped & consent revoked by user' });
+});
+
+els.btnRetryNoCardio.addEventListener('click', () => {
+    els.chkCardio.checked = false;
+    if (lastUsedApiKey) {
+        startLiveSession(lastUsedApiKey, false);
+    }
+});
+
+els.btnDismissError.addEventListener('click', hideError);
+
+els.btnBlur.addEventListener('click', () => {
+    isBlurred = !isBlurred;
+    els.previewVideo.classList.toggle('blurred', isBlurred);
+    els.btnBlur.textContent = isBlurred ? 'Blur Cam: On' : 'Blur Cam: Off';
+});
+
+els.btnMute.addEventListener('click', () => {
+    isMuted = !isMuted;
+    game.setMuted(isMuted);
+    els.btnMute.textContent = isMuted ? 'Sound: Off' : 'Sound: On';
+});
+
+els.btnPlay.addEventListener('click', () => {
+    game.startRun();
+});
+
+// Keyboard support (always active in Preview Mode; Space also works as manual jump fallback)
+window.addEventListener('keydown', (e) => {
+    if (!els.consentModal.hidden) return;
+    if (e.code === 'Space') {
+        e.preventDefault();
+        game.triggerJump('keyboard');
+    } else if (e.code === 'KeyB') {
+        e.preventDefault();
+        game.triggerBreathShield('keyboard');
+    }
+});
+
+// Clean shutdown when the Electron window closes
+window.addEventListener('beforeunload', () => {
+    if (activeStream) {
+        try {
+            for (const track of activeStream.getTracks()) track.stop();
+        } catch { /* ignore */ }
+    }
+    if (sdk) {
+        try { sdk.destroy(); } catch { /* ignore */ }
+    }
+});
+
+// Pre-fill API key in memory if SMARTSPECTRA_API_KEY was provided in local .env
+(async function initEnvKey() {
+    drawMiniWaveform();
+    try {
+        if (window.__breathBlinkConfig && typeof window.__breathBlinkConfig.getEnvApiKey === 'function') {
+            const envKey = await window.__breathBlinkConfig.getEnvApiKey();
+            if (envKey) {
+                els.inputApiKey.value = envKey;
+                els.envKeyBadge.hidden = false;
+                syncStartButton();
+            }
+        }
+    } catch { /* ignore */ }
+})();

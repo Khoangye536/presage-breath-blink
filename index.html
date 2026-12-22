@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta http-equiv="Content-Security-Policy"
+          content="default-src 'self'; style-src 'self' 'unsafe-inline'; worker-src 'self' blob:; media-src blob:;">
+    <title>Breath &amp; Blink — Presage SmartSpectra Bio-Runner</title>
+    <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+    <!-- Persistent Top Bar with Always-Visible Privacy / Revoke Control -->
+    <header class="topbar">
+        <div class="brand">
+            <span class="brand-dot"></span>
+            <div>
+                <h1>BREATH &amp; BLINK</h1>
+                <div class="brand-sub">Hands-Free Bio-Runner &bull; Powered by Presage SmartSpectra SDK</div>
+            </div>
+        </div>
+        <div class="topbar-controls">
+            <span id="sdk-status-pill" class="status-pill">Consent Pending</span>
+            <button id="btn-blur" type="button" title="Blur webcam preview while keeping live sensing active">Blur Cam: Off</button>
+            <button id="btn-mute" type="button" title="Toggle Web Audio sound effects">Sound: On</button>
+            <button id="btn-setup" type="button" title="Open Consent &amp; API Key Setup">Setup / Key</button>
+            <button id="btn-revoke" type="button" class="btn-danger" title="Immediately stop camera tracks and SmartSpectra session">Stop Camera / Revoke</button>
+        </div>
+    </header>
+
+    <!-- Preview Mode Banner -->
+    <div id="preview-banner" class="banner banner-preview" hidden>
+        <span>PREVIEW MODE (Keyboard) — Enter SmartSpectra API Key for Live Bio-Control (Space = Jump, B = Breath Shield)</span>
+        <button id="btn-switch-live" type="button" class="btn-primary">Connect Live SmartSpectra</button>
+    </div>
+
+    <!-- Error Banner -->
+    <div id="error-banner" class="banner banner-error" hidden>
+        <span><strong id="error-code">ERROR</strong>: <span id="error-message"></span></span>
+        <div style="display:flex; gap:8px;">
+            <button id="btn-retry-no-cardio" type="button" hidden>Retry (Breathing + Blink Only)</button>
+            <button id="btn-dismiss-error" type="button">Dismiss</button>
+        </div>
+    </div>
+
+    <!-- Main Workspace: 60 FPS Synthwave Stage + Live Telemetry Sidebar -->
+    <main class="workspace">
+        <section class="stage-col">
+            <div class="game-frame">
+                <canvas id="game-canvas"></canvas>
+
+                <div class="hud-overlay">
+                    <div class="score-group">
+                        <div class="hud-chip">
+                            <div class="hud-chip-label">Score</div>
+                            <div class="hud-chip-val" id="hud-score">0</div>
+                        </div>
+                        <div class="hud-chip">
+                            <div class="hud-chip-label">Combo</div>
+                            <div class="hud-chip-val" id="hud-combo">x1</div>
+                        </div>
+                        <div class="hud-chip">
+                            <div class="hud-chip-label">Best</div>
+                            <div class="hud-chip-val" id="hud-best">0</div>
+                        </div>
+                    </div>
+
+                    <div class="shield-bar-wrap">
+                        <div class="shield-bar-head">
+                            <span>BREATH AURA SHIELD</span>
+                            <span id="hud-shield-pct">0%</span>
+                        </div>
+                        <div class="shield-track">
+                            <div class="shield-fill" id="hud-shield-fill"></div>
+                        </div>
+                    </div>
+                </div>
+
+                <div id="blink-badge" class="blink-flash-badge">BLINK DETECTED!</div>
+            </div>
+
+            <div class="stage-footer">
+                <span id="control-hint">Waiting for consent &amp; session start...</span>
+                <div class="stage-actions">
+                    <button id="btn-play" type="button" class="btn-primary">Play / Restart Run</button>
+                </div>
+            </div>
+        </section>
+
+        <!-- Right Telemetry HUD -->
+        <aside class="telemetry-col">
+            <div class="card">
+                <div class="card-title">
+                    <span>Live Camera Monitor</span>
+                    <span id="cam-state-label">Idle</span>
+                </div>
+                <div class="webcam-box">
+                    <video id="preview-video" autoplay playsinline muted></video>
+                    <div id="validation-hint" class="webcam-overlay-hint">Camera inactive until you consent.</div>
+                </div>
+            </div>
+
+            <div class="card">
+                <div class="card-title">
+                    <span>SmartSpectra Live Telemetry</span>
+                    <span id="packets-counter">0 pkts</span>
+                </div>
+                <div class="vitals-grid">
+                    <div class="vital-tile vital-pulse">
+                        <div class="vital-label">Pulse Rate</div>
+                        <div class="vital-num"><span id="val-pulse">—</span> <span class="vital-unit">BPM</span></div>
+                    </div>
+                    <div class="vital-tile vital-breath">
+                        <div class="vital-label">Breathing</div>
+                        <div class="vital-num"><span id="val-breath">—</span> <span class="vital-unit">BrPM</span></div>
+                    </div>
+                </div>
+                <div class="blink-indicator">
+                    <span>Blink Sensor (<span id="val-blink-count">0</span> jumps)</span>
+                    <span id="blink-lamp" class="blink-lamp"></span>
+                </div>
+            </div>
+
+            <div class="card">
+                <div class="card-title">
+                    <span>Live Waveform</span>
+                    <span style="color:#00f5d4;">Breath</span> / <span style="color:#ff4ea2;">Pulse</span>
+                </div>
+                <canvas id="waveform-canvas" width="280" height="82"></canvas>
+            </div>
+
+            <div class="card">
+                <div class="card-title"><span>Bio-Control Mapping</span></div>
+                <ul class="mapping-list">
+                    <li><span>Eye Blink (<code>face.blinking</code>)</span><span class="mapping-tag">Jump</span></li>
+                    <li><span>Breathing (<code>breathing.upperTrace</code>)</span><span class="mapping-tag">Aura Shield</span></li>
+                    <li><span>Heart Rate (<code>cardio.pulseRate</code>)</span><span class="mapping-tag">World Pulse</span></li>
+                </ul>
+            </div>
+        </aside>
+    </main>
+
+    <!-- Explicit Consent & Privacy Gate Modal -->
+    <div id="consent-modal" class="modal-backdrop">
+        <div class="modal-card">
+            <h2>Camera Consent &amp; Privacy Notice</h2>
+            <p class="modal-lead">
+                <strong>Breath &amp; Blink</strong> is a hands-free desktop game powered by the
+                <strong>Presage SmartSpectra SDK</strong>. Before activating your camera, please review how your live signals are handled:
+            </p>
+
+            <div class="privacy-box">
+                <strong>What is measured &amp; how your privacy is protected:</strong>
+                <ul>
+                    <li><strong>Live Signals Measured:</strong> Eye blinks (<code>face.blinking</code>), respiratory rate &amp; chest wave (<code>breathing</code>), and heart rate (<code>cardio.pulseRate</code>).</li>
+                    <li><strong>Zero Local Storage:</strong> No webcam video, images, or biometric measurements are ever saved to disk or logged.</li>
+                    <li><strong>Scoped Processing Only:</strong> Live frames are processed exclusively by the Presage SmartSpectra SDK for real-time gameplay and never shared with third parties.</li>
+                    <li><strong>Instant Revocation:</strong> Click <strong>Stop Camera / Revoke</strong> in the top bar at any moment to immediately terminate all camera tracks and destroy the SDK session.</li>
+                </ul>
+            </div>
+
+            <label class="field-label" for="input-api-key">
+                SmartSpectra API Key <span id="env-key-badge" class="env-badge" hidden>(Loaded from local .env)</span>
+            </label>
+            <input id="input-api-key" class="api-input" type="password" autocomplete="off"
+                   placeholder="Paste your Presage SmartSpectra API key (kept in memory only)">
+
+            <label class="consent-check">
+                <input id="chk-cardio" type="checkbox" checked>
+                <span>Enable Cardio metrics (<code>pulseRate</code> + <code>arterialPressureTrace</code>). Uncheck if your API key only enables Breathing + Face.</span>
+            </label>
+
+            <label class="consent-check">
+                <input id="chk-consent" type="checkbox">
+                <span><strong>I consent</strong> to live webcam processing via Presage SmartSpectra SDK for hands-free gameplay, and I understand I can revoke camera access at any time.</span>
+            </label>
+
+            <div class="modal-actions">
+                <button id="btn-preview-mode" type="button">Try Keyboard Preview (No API Key)</button>
+                <button id="btn-start-live" type="button" class="btn-primary" disabled>Start Live Bio-Control</button>
+            </div>
+        </div>
+    </div>
+
+    <script src="./dist/renderer.bundle.js"></script>
+</body>
+</html>

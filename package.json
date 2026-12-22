@@ -1,0 +1,83 @@
+{
+  "name": "presage-breath-blink",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Breath & Blink — Hands-free synthwave bio-runner powered by Presage SmartSpectra SDK (blink to jump, breathe to charge shield, pulse drives the world).",
+  "main": "main.js",
+  "scripts": {
+    "build": "esbuild renderer.js --bundle --outfile=dist/renderer.bundle.js --platform=browser --format=iife --log-level=warning && esbuild preload.js --bundle --outfile=dist/preload.bundle.js --platform=node --external:electron --format=cjs --log-level=warning",
+    "start": "npm run build && electron .",
+    "check": "node --check main.js && node --check preload.js && node --check game.js && npm run build"
+  },
+  "dependencies": {
+    "@smartspectra/node-sdk": "latest",
+    "dotenv": "^16.4.7"
+  },
+  "devDependencies": {
+    "electron": "43.8.1",
+    "esbuild": "^0.25.0"
+  },
+  "overrides": {
+    "js-yaml": "4.3.2",
+    "fast-uri": "3.1.9",
+    "@xmldom/xmldom": "0.8.15",
+    "node-gyp": {
+      "undici": "6.29.1"
+    },
+    "@electron/get": {
+      "undici": "7.30.1"
+    },
+    "minimatch@^9.0.0 || ^10.0.0": "11.0.1"
+  },
+  "build": {
+    "appId": "com.presagechallenge.breath-and-blink",
+    "productName": "Breath & Blink",
+    "files": [
+      "main.js",
+      "preload.js",
+      "index.html",
+      "styles.css",
+      "dist/**",
+      "node_modules/**",
+      "!node_modules/@smartspectra/node-sdk-*/**",
+      "!node_modules/@smartspectra/node-sdk/scripts/**",
+      "!node_modules/@smartspectra/node-sdk/test/**",
+      "!node_modules/@smartspectra/node-sdk/samples/**",
+      "!node_modules/@smartspectra/node-sdk/prebuilds/**"
+    ],
+    "mac": {
+      "category": "public.app-category.games",
+      "hardenedRuntime": true,
+      "entitlements": "build/entitlements.mac.plist",
+      "entitlementsInherit": "build/entitlements.mac.plist",
+      "extendInfo": {
+        "NSCameraUsageDescription": "Breath & Blink uses your webcam via Presage SmartSpectra SDK to measure blink, breathing, and pulse signals for hands-free gameplay."
+      },
+      "extraResources": [
+        {
+          "from": "node_modules/@smartspectra/node-sdk-darwin-${arch}/",
+          "to": "smartspectra"
+        }
+      ]
+    },
+    "win": {
+      "target": "nsis",
+      "extraResources": [
+        {
+          "from": "node_modules/@smartspectra/node-sdk-win32-${arch}/",
+          "to": "smartspectra"
+        }
+      ]
+    },
+    "linux": {
+      "target": "AppImage",
+      "extraResources": [
+        {
+          "from": "node_modules/@smartspectra/node-sdk-linux-${arch}/",
+          "to": "smartspectra"
+        }
+      ]
+    },
+    "asar": true
+  }
+}
