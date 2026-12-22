@@ -95,6 +95,7 @@ let prevBlinkDetected = false;
 let blinkFlashTimer = null;
 let lastUsedApiKey = '';
 let retryCount = 0;
+let currentProfile = 'full'; // 'full' | 'breath_blink' | 'breath_only'
 let breathSmoothed = null;
 let breathPhase = 'idle'; // 'inhale' | 'exhale' | 'idle'
 let lastBreathCueMs = 0;
@@ -355,7 +356,7 @@ async function stopCameraAndRevoke({ reopenModal = false, reason = 'Camera stopp
     }
 }
 
-async function startLiveSession(apiKey, includeCardio) {
+async function startLiveSession(apiKey, includeCardio, profileOverride = null) {
     await stopCameraAndRevoke({ reopenModal: false, reason: 'Initializing SmartSpectra...' });
     hideError();
 
@@ -368,24 +369,37 @@ async function startLiveSession(apiKey, includeCardio) {
     els.valBreath.textContent = '—';
     els.packetsCounter.textContent = '0 pkts';
 
-    // Include FACE_LANDMARKS (11) alongside BLINKING (12) so eye blink detection has its landmark feed
-    const requested = [
-        MetricType.CHEST_BREATHING,
-        MetricType.ABDOMEN_BREATHING,
-        MetricType.BREATHING_RATE,
-        MetricType.FACE_LANDMARKS,
-        MetricType.BLINKING,
-    ];
-    if (includeCardio) {
-        requested.push(MetricType.PULSE_RATE);
+    currentProfile = profileOverride || (includeCardio ? 'full' : 'breath_blink');
+    let requested;
+    if (currentProfile === 'breath_only') {
+        requested = [
+            MetricType.CHEST_BREATHING,
+            MetricType.ABDOMEN_BREATHING,
+            MetricType.BREATHING_RATE,
+        ];
+    } else if (currentProfile === 'breath_blink') {
+        requested = [
+            MetricType.CHEST_BREATHING,
+            MetricType.ABDOMEN_BREATHING,
+            MetricType.BREATHING_RATE,
+            MetricType.BLINKING,
+        ];
+    } else {
+        requested = [
+            MetricType.CHEST_BREATHING,
+            MetricType.ABDOMEN_BREATHING,
+            MetricType.BREATHING_RATE,
+            MetricType.BLINKING,
+            MetricType.PULSE_RATE,
+        ];
     }
     breathSmoothed = null;
     breathPhase = 'idle';
-    els.valEyeState.textContent = 'Calibrating...';
+    els.valEyeState.textContent = currentProfile === 'breath_only' ? 'Breath-Only Mode' : 'Calibrating...';
     els.valEyeState.style.color = '#fbbf24';
     els.valBreathPhase.textContent = 'Calibrating...';
     els.valBreathPhase.style.color = '#94a3b8';
-    logDiag(`startLiveSession includeCardio=${includeCardio} retry=${retryCount} metrics=[${requested.join(',')}]`);
+    logDiag(`startLiveSession profile=${currentProfile} retry=${retryCount} metrics=[${requested.join(',')}]`);
 
     sdk = new SmartSpectraSDK({
         apiKey,
@@ -457,16 +471,18 @@ async function startLiveSession(apiKey, includeCardio) {
             startLiveSession(apiKey, false);
             return;
         }
-        // Auto-recover transient retryable SDK errors (e.g. code=8 ProcessingFailed) up to 2 times
+        // Progressive fallback on retryable SDK errors (e.g. code=8 ProcessingFailed):
+        // full -> breath_blink (drops Cardio) -> breath_only (defaultSupportedMetrics)
         if (retryable && retryCount < 2 && mode === 'live') {
             retryCount += 1;
-            setStatusPill(`Reconnecting (${retryCount}/2)...`, 'preview');
-            logDiag(`auto-retrying after retryable error code=${code} attempt=${retryCount}`);
+            const nextProfile = currentProfile === 'full' ? 'breath_blink' : 'breath_only';
+            setStatusPill(`Switching to ${nextProfile}...`, 'preview');
+            logDiag(`auto-retrying after error code=${code} -> nextProfile=${nextProfile} (attempt=${retryCount})`);
             setTimeout(() => {
                 if (mode === 'live' && lastUsedApiKey) {
-                    startLiveSession(lastUsedApiKey, includeCardio);
+                    startLiveSession(lastUsedApiKey, false, nextProfile);
                 }
-            }, 1500);
+            }, 1200);
             return;
         }
         showError(

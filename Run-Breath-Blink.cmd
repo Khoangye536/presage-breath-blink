@@ -20,8 +20,9 @@ if not exist "node_modules" (
     )
 )
 
+if not exist "logs" mkdir logs
 echo [Launch] Building renderer bundle and starting Electron...
-call npm start
+call npm start 2>logs\native.log
 if errorlevel 1 (
     echo.
     echo [Error] App exited with an error.
