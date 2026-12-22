@@ -1,6 +1,10 @@
 # Breath & Blink — Hands-Free Synthwave Bio-Runner
 
-**Breath & Blink** is a cross-platform Electron desktop bio-game built for the **DEV Presage SmartSpectra SDK Challenge: Round Two** (`#presagechallenge`, `#devchallenge`). Using only a standard webcam and the **Presage SmartSpectra Node.js/Electron SDK (`@smartspectra/node-sdk`)**, your real-time physiological signals control a 60 FPS neon synthwave runner completely hands-free:
+**Breath & Blink** is a cross-platform Electron desktop bio-game built for the **DEV Presage SmartSpectra SDK Challenge: Round Two** (`#presagechallenge`, `#devchallenge`).
+
+- **Live Demo Video:** https://youtu.be/02qTnrzKhWg
+
+Using only a standard webcam and the **Presage SmartSpectra Node.js/Electron SDK (`@smartspectra/node-sdk`)**, your real-time physiological signals control a neon synthwave runner completely hands-free:
 
 - **Blink to Jump** (`metrics.face.blinking[].detected`)
 - **Breathe to Charge Your Slow-Mo Aura Shield** (`metrics.breathing.upperTrace` / `metrics.breathing.rate`)

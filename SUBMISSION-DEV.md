@@ -4,7 +4,7 @@ published: false
 tags: presagechallenge, devchallenge, electron, gamedev
 ---
 
-*This is a submission for the [Presage SmartSpectra SDK Challenge: Round Two](https://dev.to/challenges/presage-2026) — targeting **Best Game or Interactive Experience** and **Best Overall**.*
+*This is a submission for the [Presage SmartSpectra SDK Challenge: Round Two](https://dev.to/challenges/presage-2026-12-09) — targeting **Best Game or Interactive Experience** and **Best Overall**.*
 
 ## What I Built
 
@@ -20,7 +20,9 @@ To make every signal transparent and verifiable in real time, the right-hand **L
 
 ## Demo
 
-- **60-Second Demo Video:** [INSERT DEMO VIDEO URL]
+{% youtube https://youtu.be/02qTnrzKhWg %}
+
+- **Live Demo Video (YouTube):** https://youtu.be/02qTnrzKhWg
 - **GitHub Repository:** https://github.com/Khoangye536/presage-breath-blink
 
 *(Anyone can also test the 60 FPS synthwave visuals immediately without an API key using the built-in **Keyboard Preview Mode**: `Space` = Jump, `B` = Breath Shield.)*
@@ -49,9 +51,10 @@ Because biometric sensing requires user trust from the very first frame, privacy
 
 ## Challenges & What I Learned
 
-- **Real-Time Blink Responsiveness vs. False Positives:** Raw `face.blinking` packets can report `detected: true` across consecutive frames of a single blink. Implementing rising-edge detection (`detected && !prevBlinkDetected`) paired with a 260 ms game-side debounce made blink jumps feel snappy and reliable without accidental double-triggers.
-- **Sandboxed Electron Preload with Bundled SDK Bridge:** Bundling `preload.js` with `esbuild --platform=node --external:electron` let us keep Electron's `sandbox: true` and `contextIsolation: true` enabled while cleanly combining `@smartspectra/node-sdk/preload` with our `.env` key IPC bridge.
-- **Windows Developer Ergonomics:** VS Code terminals export `ELECTRON_RUN_AS_NODE=1`, which causes Electron to exit silently as plain Node. Including a 1-click `Run-Breath-Blink.cmd` launcher that clears `ELECTRON_RUN_AS_NODE=` makes running on Windows effortless.
+- **Real-Time Blink Responsiveness vs. False Positives:** Raw `face.blinking` packets can report `detected: true` across consecutive frames or as sparse events. Combining rising-edge detection (`detected && !prevBlinkDetected`), per-packet reset, and a 260 ms game-side debounce made blink jumps snappy and reliable without accidental double-triggers.
+- **Sustaining 25–30 FPS on Built-In Laptop Webcams:** Default 1280×720 RGBA frames over Electron IPC combined with a high-DPI canvas can push indoor laptop webcams below 25 FPS (`kSustainedLowFrameRate`, code 14). Acquiring a `640×480 @ 30fps` stream via `sdk.useMediaStream(stream)` (4× fewer bytes per frame) and capping the game canvas to DPR=1 / ~33 FPS kept live telemetry flowing smoothly past 500+ packets.
+- **Distinct Audio Bio-Feedback:** Because players are watching obstacles while blinking and breathing, I added distinct Web Audio cues—a bright two-note chime on Blink Jump and soft rising/falling tones on Inhale/Exhale transitions—paired with an live **Eye Sensor** and **Breath Phase** HUD.
+- **Sandboxed Electron Preload & Windows Ergonomics:** Bundling `preload.js` with `esbuild --platform=node --external:electron` preserves `sandbox: true` and `contextIsolation: true`, while `Run-Breath-Blink.cmd` clears `ELECTRON_RUN_AS_NODE=` for effortless 1-click launching on Windows.
 
 ## AI Assistance Disclosure
 
