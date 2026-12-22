@@ -356,12 +356,16 @@ class BioRunnerGame {
 
     _startLoop() {
         this.lastFrameTime = performance.now();
+        let lastRenderTime = 0;
         const tick = (now) => {
-            const rawDt = (now - this.lastFrameTime) / 1000;
-            this.lastFrameTime = now;
-            const dt = Math.min(rawDt, 0.05);
-            this._update(dt);
-            this._render();
+            if (now - lastRenderTime >= 30) {
+                const rawDt = (now - this.lastFrameTime) / 1000;
+                this.lastFrameTime = now;
+                lastRenderTime = now;
+                const dt = Math.min(rawDt, 0.06);
+                this._update(dt);
+                this._render();
+            }
             this.rafId = requestAnimationFrame(tick);
         };
         this.rafId = requestAnimationFrame(tick);

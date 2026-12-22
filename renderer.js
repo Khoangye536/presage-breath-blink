@@ -481,35 +481,18 @@ async function startLiveSession(apiKey, includeCardio) {
         activeStream = stream;
         els.previewVideo.srcObject = stream;
         els.previewVideo.play().catch(() => {});
+        const vTrack = stream.getVideoTracks()[0];
+        const settings = vTrack && vTrack.getSettings ? vTrack.getSettings() : {};
+        logDiag(`sdk streamAvailable: ${settings.width || '?'}x${settings.height || '?'} @ ${settings.frameRate || '?'}fps`);
     });
 
     mode = 'live';
     els.consentModal.hidden = true;
     els.previewBanner.hidden = true;
     setStatusPill('Connecting...', 'preview');
-    els.controlHint.textContent = 'Acquiring 640x480 @ 30fps camera & starting SmartSpectra SDK...';
+    els.controlHint.textContent = 'Acquiring camera & starting SmartSpectra SDK...';
 
     try {
-        // Use 640x480 @ 30fps (4x fewer RGBA bytes over IPC than 1280x720) so laptop webcams
-        // sustain 25-30 FPS reliably without triggering kSustainedLowFrameRate (code=14).
-        const stream = await navigator.mediaDevices.getUserMedia({
-            video: {
-                width: { ideal: 640, max: 640 },
-                height: { ideal: 480, max: 480 },
-                frameRate: { ideal: 30, min: 15 },
-                facingMode: 'user',
-            },
-            audio: false,
-        });
-        activeStream = stream;
-        els.previewVideo.srcObject = stream;
-        els.previewVideo.play().catch(() => {});
-
-        const vTrack = stream.getVideoTracks()[0];
-        const settings = vTrack && vTrack.getSettings ? vTrack.getSettings() : {};
-        logDiag(`camera acquired: ${settings.width || '?'}x${settings.height || '?'} @ ${settings.frameRate || '?'}fps`);
-
-        sdk.useMediaStream(stream);
         await sdk.start();
         game.startRun();
     } catch (err) {
