@@ -1,7 +1,20 @@
 'use strict';
 
+const fs = require('fs');
 const path = require('path');
 const { app, BrowserWindow, session, ipcMain } = require('electron');
+
+const diagLogPath = path.join(__dirname, 'logs', 'last-session.log');
+function writeDiag(line) {
+    try {
+        fs.mkdirSync(path.dirname(diagLogPath), { recursive: true });
+        fs.appendFileSync(diagLogPath, `[${new Date().toISOString()}] ${String(line).slice(0, 400)}\n`, 'utf8');
+    } catch { /* ignore */ }
+}
+try {
+    fs.mkdirSync(path.dirname(diagLogPath), { recursive: true });
+    fs.writeFileSync(diagLogPath, `--- Breath & Blink session started ${new Date().toISOString()} ---\n`, 'utf8');
+} catch { /* ignore */ }
 
 // Load local .env if present (never logged or written to tracked files)
 require('dotenv').config({ path: path.join(__dirname, '.env') });
@@ -63,6 +76,11 @@ ipcMain.handle('breath-blink:get-env-api-key', () => {
     const raw = (process.env.SMARTSPECTRA_API_KEY || '').trim();
     if (!raw || raw === 'your_smartspectra_api_key_here') return '';
     return raw;
+});
+
+// Non-sensitive local diagnostic log (status/validation/metric-shape only; never keys or frames)
+ipcMain.on('breath-blink:diag', (_event, line) => {
+    writeDiag(line);
 });
 
 app.whenReady().then(() => {

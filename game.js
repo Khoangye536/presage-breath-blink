@@ -172,7 +172,7 @@ class BioRunnerGame {
     _resize() {
         const rect = this.canvas.parentElement ? this.canvas.parentElement.getBoundingClientRect() : null;
         if (!rect || rect.width < 100 || rect.height < 100) return;
-        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        const dpr = 1; // Keep canvas lightweight so SmartSpectra maintains 30 FPS camera processing
         this.width = Math.floor(rect.width);
         this.height = Math.floor(rect.height);
         this.canvas.width = Math.floor(this.width * dpr);

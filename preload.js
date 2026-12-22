@@ -9,4 +9,5 @@ const { contextBridge, ipcRenderer } = require('electron');
 // from local .env in memory without exposing process.env to the renderer.
 contextBridge.exposeInMainWorld('__breathBlinkConfig', {
     getEnvApiKey: () => ipcRenderer.invoke('breath-blink:get-env-api-key'),
+    logDiag: (line) => ipcRenderer.send('breath-blink:diag', String(line)),
 });

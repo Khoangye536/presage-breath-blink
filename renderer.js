@@ -5,10 +5,16 @@ const {
     ProcessingStatus,
     ValidationCode,
     SmartSpectraErrorCode,
-    breathingMetrics,
-    cardioMetrics,
-    faceMetrics,
+    MetricType,
 } = require('@smartspectra/node-sdk/renderer');
+
+function logDiag(msg) {
+    try {
+        if (window.__breathBlinkConfig && typeof window.__breathBlinkConfig.logDiag === 'function') {
+            window.__breathBlinkConfig.logDiag(msg);
+        }
+    } catch { /* ignore */ }
+}
 
 const { decodeMetrics } = require('@smartspectra/node-sdk/messages');
 const { BioRunnerGame } = require('./game');
@@ -208,6 +214,7 @@ function handleDecodedMetrics(metrics) {
             if (detected) sawTrueInPacket = true;
             if (detected && !prevBlinkDetected && !triggeredInSlice) {
                 triggeredInSlice = true;
+                logDiag(`BLINK TRUE at pkt#${packetsReceived}!`);
                 flashBlinkIndicator();
                 game.triggerJump('blink');
             }
@@ -324,10 +331,17 @@ async function startLiveSession(apiKey, includeCardio) {
     els.valBreath.textContent = '—';
     els.packetsCounter.textContent = '0 pkts';
 
-    const requested = [...breathingMetrics, ...faceMetrics];
+    // Lean metric set: only request the exact signals we use (avoids heavy extra models/auth failures)
+    const requested = [
+        MetricType.CHEST_BREATHING,
+        MetricType.ABDOMEN_BREATHING,
+        MetricType.BREATHING_RATE,
+        MetricType.BLINKING,
+    ];
     if (includeCardio) {
-        requested.push(...cardioMetrics);
+        requested.push(MetricType.PULSE_RATE);
     }
+    logDiag(`startLiveSession includeCardio=${includeCardio} metrics=[${requested.join(',')}]`);
 
     sdk = new SmartSpectraSDK({
         apiKey,
@@ -337,6 +351,7 @@ async function startLiveSession(apiKey, includeCardio) {
 
     sdk.on('processingStatus', (status) => {
         const label = STATUS_NAMES[status] || `Status(${status})`;
+        logDiag(`processingStatus=${label} (${status})`);
         if (status === ProcessingStatus.kRunning) {
             setStatusPill('Live Bio-Control', 'live');
             els.camStateLabel.textContent = 'Live';
@@ -352,8 +367,13 @@ async function startLiveSession(apiKey, includeCardio) {
         }
     });
 
+    let lastLoggedValCode = -1;
     sdk.on('validationStatus', (code, _ts, hint) => {
         const friendly = VALIDATION_HINTS[code] || `Code(${code})`;
+        if (code !== lastLoggedValCode) {
+            lastLoggedValCode = code;
+            logDiag(`validationStatus=${code} (${friendly})${hint ? ' hint=' + hint : ''}`);
+        }
         els.validationHint.textContent = hint ? `${friendly} (${hint})` : friendly;
         els.validationHint.className = 'webcam-overlay-hint ' + (
             code === ValidationCode.kOk ? 'ok' :
@@ -365,13 +385,24 @@ async function startLiveSession(apiKey, includeCardio) {
     sdk.on('metrics', (buf) => {
         try {
             const decoded = decodeMetrics(buf);
+            if (packetsReceived < 8 || packetsReceived % 10 === 0) {
+                const blinkArr = decoded.face?.blinking || [];
+                const blinkTrue = blinkArr.filter((e) => !!e.detected).length;
+                const brRate = decoded.breathing?.rate?.length || 0;
+                const brUp = decoded.breathing?.upperTrace?.length || 0;
+                const brLo = decoded.breathing?.lowerTrace?.length || 0;
+                const prLen = decoded.cardio?.pulseRate?.length || 0;
+                logDiag(`metrics pkt#${packetsReceived + 1}: blink=${blinkArr.length}(true=${blinkTrue}) brRate=${brRate} brUp=${brUp} brLo=${brLo} pulse=${prLen}`);
+            }
             handleDecodedMetrics(decoded);
         } catch (err) {
+            logDiag(`decodeMetrics error: ${err && err.message ? err.message : err}`);
             console.error('[breath-blink] decodeMetrics failed:', err);
         }
     });
 
     sdk.on('error', (code, message, retryable) => {
+        logDiag(`sdk error code=${code} retryable=${retryable} msg=${message}`);
         const isCardioAuthIssue =
             includeCardio &&
             (code === SmartSpectraErrorCode.kMetricNotAuthorized ||
@@ -400,13 +431,34 @@ async function startLiveSession(apiKey, includeCardio) {
     els.consentModal.hidden = true;
     els.previewBanner.hidden = true;
     setStatusPill('Connecting...', 'preview');
-    els.controlHint.textContent = 'Acquiring camera & starting SmartSpectra SDK...';
+    els.controlHint.textContent = 'Acquiring 640x480 @ 30fps camera & starting SmartSpectra SDK...';
 
     try {
+        // Use 640x480 @ 30fps (4x fewer RGBA bytes over IPC than 1280x720) so laptop webcams
+        // sustain 25-30 FPS reliably without triggering kSustainedLowFrameRate (code=14).
+        const stream = await navigator.mediaDevices.getUserMedia({
+            video: {
+                width: { ideal: 640, max: 640 },
+                height: { ideal: 480, max: 480 },
+                frameRate: { ideal: 30, min: 15 },
+                facingMode: 'user',
+            },
+            audio: false,
+        });
+        activeStream = stream;
+        els.previewVideo.srcObject = stream;
+        els.previewVideo.play().catch(() => {});
+
+        const vTrack = stream.getVideoTracks()[0];
+        const settings = vTrack && vTrack.getSettings ? vTrack.getSettings() : {};
+        logDiag(`camera acquired: ${settings.width || '?'}x${settings.height || '?'} @ ${settings.frameRate || '?'}fps`);
+
+        sdk.useMediaStream(stream);
         await sdk.start();
         game.startRun();
     } catch (err) {
         const msg = err && err.message ? err.message : String(err);
+        logDiag(`start failed: ${msg}`);
         const isCardioAuthIssue = includeCardio && /cardio|device keys|not authorized|configuration/i.test(msg);
         showError(err.code || 'START_FAILED', msg, isCardioAuthIssue);
         setStatusPill('Start Failed', 'error');
