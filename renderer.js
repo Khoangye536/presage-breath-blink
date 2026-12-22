@@ -17,9 +17,23 @@ const { BioRunnerGame } = require('./game');
 const STATUS_NAMES = Object.fromEntries(
     Object.entries(ProcessingStatus).map(([k, v]) => [v, k.replace(/^k/, '')])
 );
-const VALIDATION_NAMES = Object.fromEntries(
-    Object.entries(ValidationCode).map(([k, v]) => [v, k.replace(/^k/, '')])
-);
+const VALIDATION_HINTS = {
+    [ValidationCode.kOk]:                 'OK — Face & chest locked! Blink to jump, breathe steadily.',
+    [ValidationCode.kNoFaceFound]:        'No face found — Look straight at the webcam.',
+    [ValidationCode.kMultipleFacesFound]: 'Multiple faces — Keep only 1 person in frame.',
+    [ValidationCode.kFaceNotCentered]:    'Center your face in the middle of the camera box.',
+    [ValidationCode.kTooDark]:            'Too dark — Turn on a front light or face a brighter screen.',
+    [ValidationCode.kTooBright]:          'Too bright — Reduce harsh backlight behind you.',
+    [ValidationCode.kChestNotVisible]:    'Move back slightly so your shoulders & upper chest are visible (needed for breathing!).',
+    [ValidationCode.kCameraTuning]:       'Camera calibrating — Hold still for 5–10 seconds...',
+    [ValidationCode.kFrameRateTooLow]:    'Low FPS — Close heavy apps or improve lighting.',
+    [ValidationCode.kExcessiveMotion]:    'Hold head & shoulders steadier for accurate sensing.',
+    [ValidationCode.kFaceTooClose]:       'Too close — Move back ~50–70 cm from the webcam.',
+    [ValidationCode.kFaceTooFar]:         'Too far — Move closer to the webcam.',
+    [ValidationCode.kFaceTooHigh]:        'Tilt camera up or sit slightly lower.',
+    [ValidationCode.kFaceTooLow]:         'Tilt camera down or sit slightly higher.',
+    [ValidationCode.kFaceNotForward]:     'Face straight toward the webcam.',
+};
 
 const $ = (id) => document.getElementById(id);
 const els = {
@@ -183,14 +197,15 @@ function lastMeasurementValue(arr) {
  */
 function handleDecodedMetrics(metrics) {
     packetsReceived += 1;
-    els.packetsCounter.textContent = `${packetsReceived} pkts`;
 
-    // 1. Eye Blink detection (rising-edge on metrics.face.blinking[].detected)
+    // 1. Eye Blink detection (handles both dense true/false streams and sparse true-only events)
     const blinkEvents = metrics.face?.blinking;
+    let sawTrueInPacket = false;
     if (blinkEvents && blinkEvents.length > 0) {
         let triggeredInSlice = false;
         for (const ev of blinkEvents) {
             const detected = !!ev.detected;
+            if (detected) sawTrueInPacket = true;
             if (detected && !prevBlinkDetected && !triggeredInSlice) {
                 triggeredInSlice = true;
                 flashBlinkIndicator();
@@ -198,6 +213,9 @@ function handleDecodedMetrics(metrics) {
             }
             prevBlinkDetected = detected;
         }
+    }
+    if (!sawTrueInPacket) {
+        prevBlinkDetected = false;
     }
 
     // 2. Breathing rate & trace
@@ -229,6 +247,13 @@ function handleDecodedMetrics(metrics) {
             pushWavePoint(pulseWaveBuf, m.value);
         }
     }
+
+    const flags = [
+        breathTraceArr?.length || br !== null ? 'B' : '',
+        blinkEvents?.length ? 'F' : '',
+        pulseTraceArr?.length || pr !== null ? 'P' : '',
+    ].filter(Boolean).join('');
+    els.packetsCounter.textContent = `${packetsReceived} pkts${flags ? ' (' + flags + ')' : ''}`;
 
     // Push live vitals into the 60 FPS game world
     game.updateVitals({
@@ -328,8 +353,8 @@ async function startLiveSession(apiKey, includeCardio) {
     });
 
     sdk.on('validationStatus', (code, _ts, hint) => {
-        const name = VALIDATION_NAMES[code] || `Code(${code})`;
-        els.validationHint.textContent = `${name}${hint ? ' — ' + hint : ''}`;
+        const friendly = VALIDATION_HINTS[code] || `Code(${code})`;
+        els.validationHint.textContent = hint ? `${friendly} (${hint})` : friendly;
         els.validationHint.className = 'webcam-overlay-hint ' + (
             code === ValidationCode.kOk ? 'ok' :
             code === ValidationCode.kCameraTuning ? 'warn' :
@@ -351,10 +376,16 @@ async function startLiveSession(apiKey, includeCardio) {
             includeCardio &&
             (code === SmartSpectraErrorCode.kMetricNotAuthorized ||
              /cardio|device keys|not authorized/i.test(String(message)));
+        if (isCardioAuthIssue) {
+            els.chkCardio.checked = false;
+            setStatusPill('Retrying (Breath+Blink)...', 'preview');
+            startLiveSession(apiKey, false);
+            return;
+        }
         showError(
             code,
             retryable ? `${message} (retryable)` : message,
-            isCardioAuthIssue
+            false
         );
         setStatusPill('SDK Error', 'error');
     });
