@@ -7,7 +7,8 @@
   "scripts": {
     "build": "esbuild renderer.js --bundle --outfile=dist/renderer.bundle.js --platform=browser --format=iife --log-level=warning && esbuild preload.js --bundle --outfile=dist/preload.bundle.js --platform=node --external:electron --format=cjs --log-level=warning",
     "start": "npm run build && electron .",
-    "check": "node --check main.js && node --check preload.js && node --check game.js && npm run build"
+    "check": "node --check main.js && node --check preload.js && node --check game.js && npm run build",
+    "test": "npm run check && node test.js"
   },
   "dependencies": {
     "@smartspectra/node-sdk": "latest",

@@ -96,6 +96,8 @@ let blinkFlashTimer = null;
 let lastUsedApiKey = '';
 let retryCount = 0;
 let currentProfile = 'full'; // 'full' | 'breath_blink' | 'breath_only'
+let autoRetryTimer = null;
+let sessionSeq = 0;
 let breathSmoothed = null;
 let breathPhase = 'idle'; // 'inhale' | 'exhale' | 'idle'
 let lastBreathCueMs = 0;
@@ -315,6 +317,11 @@ function handleDecodedMetrics(metrics) {
  * Wired to the always-visible "Stop Camera / Revoke" button.
  */
 async function stopCameraAndRevoke({ reopenModal = false, reason = 'Camera stopped & consent revoked' } = {}) {
+    sessionSeq += 1;
+    if (autoRetryTimer) {
+        clearTimeout(autoRetryTimer);
+        autoRetryTimer = null;
+    }
     mode = 'idle';
     prevBlinkDetected = false;
 
@@ -401,13 +408,16 @@ async function startLiveSession(apiKey, includeCardio, profileOverride = null) {
     els.valBreathPhase.style.color = '#94a3b8';
     logDiag(`startLiveSession profile=${currentProfile} retry=${retryCount} metrics=[${requested.join(',')}]`);
 
-    sdk = new SmartSpectraSDK({
+    const sessionId = ++sessionSeq;
+    const instance = new SmartSpectraSDK({
         apiKey,
         requestedMetrics: requested,
         enableAccumulatedOutput: false,
     });
+    sdk = instance;
 
-    sdk.on('processingStatus', (status) => {
+    instance.on('processingStatus', (status) => {
+        if (sdk !== instance) return;
         const label = STATUS_NAMES[status] || `Status(${status})`;
         logDiag(`processingStatus=${label} (${status})`);
         if (status === ProcessingStatus.kRunning) {
@@ -426,7 +436,8 @@ async function startLiveSession(apiKey, includeCardio, profileOverride = null) {
     });
 
     let lastLoggedValCode = -1;
-    sdk.on('validationStatus', (code, _ts, hint) => {
+    instance.on('validationStatus', (code, _ts, hint) => {
+        if (sdk !== instance) return;
         const friendly = VALIDATION_HINTS[code] || `Code(${code})`;
         if (code !== lastLoggedValCode) {
             lastLoggedValCode = code;
@@ -440,7 +451,8 @@ async function startLiveSession(apiKey, includeCardio, profileOverride = null) {
         );
     });
 
-    sdk.on('metrics', (buf) => {
+    instance.on('metrics', (buf) => {
+        if (sdk !== instance) return;
         try {
             const decoded = decodeMetrics(buf);
             if (packetsReceived < 8 || packetsReceived % 10 === 0) {
@@ -459,7 +471,8 @@ async function startLiveSession(apiKey, includeCardio, profileOverride = null) {
         }
     });
 
-    sdk.on('error', (code, message, retryable) => {
+    instance.on('error', (code, message, retryable) => {
+        if (sdk !== instance) return;
         logDiag(`sdk error code=${code} retryable=${retryable} msg=${message}`);
         const isCardioAuthIssue =
             includeCardio &&
@@ -478,8 +491,10 @@ async function startLiveSession(apiKey, includeCardio, profileOverride = null) {
             const nextProfile = currentProfile === 'full' ? 'breath_blink' : 'breath_only';
             setStatusPill(`Switching to ${nextProfile}...`, 'preview');
             logDiag(`auto-retrying after error code=${code} -> nextProfile=${nextProfile} (attempt=${retryCount})`);
-            setTimeout(() => {
-                if (mode === 'live' && lastUsedApiKey) {
+            if (autoRetryTimer) clearTimeout(autoRetryTimer);
+            autoRetryTimer = setTimeout(() => {
+                autoRetryTimer = null;
+                if (sessionId === sessionSeq && mode === 'live' && lastUsedApiKey) {
                     startLiveSession(lastUsedApiKey, false, nextProfile);
                 }
             }, 1200);
@@ -493,7 +508,8 @@ async function startLiveSession(apiKey, includeCardio, profileOverride = null) {
         setStatusPill('SDK Error', 'error');
     });
 
-    sdk.on('streamAvailable', (stream) => {
+    instance.on('streamAvailable', (stream) => {
+        if (sdk !== instance) return;
         activeStream = stream;
         els.previewVideo.srcObject = stream;
         els.previewVideo.play().catch(() => {});
@@ -520,6 +536,11 @@ async function startLiveSession(apiKey, includeCardio, profileOverride = null) {
             },
             audio: false,
         });
+        if (sessionId !== sessionSeq || sdk !== instance || mode !== 'live') {
+            for (const track of stream.getTracks()) track.stop();
+            logDiag('aborted stale live session before useMediaStream');
+            return;
+        }
         activeStream = stream;
         els.previewVideo.srcObject = stream;
         els.previewVideo.play().catch(() => {});
@@ -527,10 +548,12 @@ async function startLiveSession(apiKey, includeCardio, profileOverride = null) {
         const settings = vTrack && vTrack.getSettings ? vTrack.getSettings() : {};
         logDiag(`camera acquired: ${settings.width || '?'}x${settings.height || '?'} @ ${settings.frameRate || '?'}fps`);
 
-        sdk.useMediaStream(stream);
-        await sdk.start();
+        instance.useMediaStream(stream);
+        await instance.start();
+        if (sessionId !== sessionSeq || sdk !== instance || mode !== 'live') return;
         game.startRun();
     } catch (err) {
+        if (sessionId !== sessionSeq) return;
         const msg = err && err.message ? err.message : String(err);
         logDiag(`start failed: ${msg}`);
         const isCardioAuthIssue = includeCardio && /cardio|device keys|not authorized|configuration/i.test(msg);
